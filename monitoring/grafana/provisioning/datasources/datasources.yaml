@@ -1,0 +1,19 @@
+apiVersion: 1
+
+datasources:
+  # uid фіксований: на нього посилаються панелі в expense_dashboard.json
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+
+  # трейси з Jaeger можна відкрити й у Grafana (Explore)
+  - name: Jaeger
+    uid: jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger:16686
+    editable: false

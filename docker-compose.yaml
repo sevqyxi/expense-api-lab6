@@ -1,0 +1,132 @@
+services:
+  user-db:
+    image: postgres:16
+    container_name: user-db-lab6
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: users
+    ports:
+      # порт на комп'ютері береться з USER_DB_PORT у .env
+      - "${USER_DB_PORT:-5433}:5432"
+    volumes:
+      - user-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  expense-db:
+    image: postgres:16
+    container_name: expense-db-lab6
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: expenses
+    ports:
+      - "${EXPENSE_DB_PORT:-5434}:5432"
+    volumes:
+      - expense-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  user-service:
+    build:
+      context: .
+      dockerfile: user_service/Dockerfile
+    restart: unless-stopped
+    environment:
+      USER_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@user-db:5432/users
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Задайте JWT_SECRET_KEY у файлі .env}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      USER_SERVICE_GRPC_PORT: "50051"
+      # куди відправляти трейси й метрики (OTLP gRPC)
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    ports:
+      - "8000:8000"
+      - "50051:50051"
+    depends_on:
+      user-db:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+
+  expense-service:
+    build:
+      context: .
+      dockerfile: expense_service/Dockerfile
+    restart: unless-stopped
+    environment:
+      EXPENSE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@expense-db:5432/expenses
+      USER_SERVICE_GRPC_ADDR: user-service:50051
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    ports:
+      - "8001:8000"
+    depends_on:
+      expense-db:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+
+  # Стек спостережуваності
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.163.1
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./monitoring/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4317:4317"  # OTLP gRPC
+      - "4318:4318"  # OTLP HTTP
+      - "8889:8889"  # метрики для Prometheus
+    depends_on:
+      - jaeger
+
+  jaeger:
+    image: cr.jaegertracing.io/jaegertracing/jaeger:2.20.0
+    restart: unless-stopped
+    environment:
+      # приймати трейси не лише з localhost, а й з інших контейнерів
+      JAEGER_LISTEN_HOST: 0.0.0.0
+    ports:
+      - "16686:16686"  # Jaeger UI; порт 4317 доступний лише всередині мережі Docker
+
+  prometheus:
+    image: prom/prometheus:v3.13.3
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - otel-collector
+
+  grafana:
+    image: grafana/grafana:13.3.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    ports:
+      - "3000:3000"
+    volumes:
+      # налаштування provisioning (dashboards.yaml) і самі JSON-дашборди, як у методичці
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards/json_dashboards
+      # джерела даних Prometheus і Jaeger
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
+    depends_on:
+      - prometheus
+
+volumes:
+  user-pgdata:
+  expense-pgdata:

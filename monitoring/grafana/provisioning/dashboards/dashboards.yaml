@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: 'Default Dashboards'
+    orgId: 1
+    folder: ''
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      # Grafana читає JSON-файли і з підпапок, тому знаходить json_dashboards/
+      path: /etc/grafana/provisioning/dashboards
